@@ -11,7 +11,8 @@ import {
   Package,
   RefreshCw,
   Layers,
-  Download
+  Download,
+  Receipt
 } from 'lucide-react';
 
 const MESES_NOMBRES = [
@@ -31,6 +32,7 @@ const MESES_NOMBRES = [
 
 export default function DashboardAdmin() {
   const [ventas, setVentas] = useState([]);
+  const [gastos, setGastos] = useState([]);
   const [clientes, setClientes] = useState([]);
   const [clienteFiltro, setClienteFiltro] = useState('');
   const [tipoFiltro, setTipoFiltro] = useState('todos'); // 'todos' | 'mano_obra' | 'inventario'
@@ -42,16 +44,21 @@ export default function DashboardAdmin() {
   useEffect(() => {
     const cargarReportes = async () => {
       setCargando(true);
-      const [{ data: ventasData }, { data: clientesData }] = await Promise.all([
+      const [{ data: ventasData }, { data: clientesData }, { data: gastosData }] = await Promise.all([
         supabase
           .from('ventas')
           .select('*, usuarios(nombre, cedula), venta_detalles(*)')
           .order('fecha_venta', { ascending: false }),
-        supabase.from('usuarios').select('id, nombre, cedula').eq('rol', 'cliente').order('nombre')
+        supabase.from('usuarios').select('id, nombre, cedula').eq('rol', 'cliente').order('nombre'),
+        supabase
+          .from('gastos')
+          .select('*')
+          .order('fecha_gasto', { ascending: false })
       ]);
 
       if (ventasData) setVentas(ventasData);
       if (clientesData) setClientes(clientesData);
+      if (gastosData) setGastos(gastosData);
       setCargando(false);
     };
 
@@ -65,13 +72,12 @@ export default function DashboardAdmin() {
     if (tipo.includes('inventario') || tipo.includes('producto') || tipo.includes('repuesto')) return true;
     if (tipo.includes('mano') || tipo.includes('servicio') || tipo.includes('taller')) return false;
 
-    // Respaldo: si el margen de ganancia es menor al 99% del subtotal, tiene costo de producto asociado
     const sub = Number(detalle.subtotal || 0);
     const gan = Number(detalle.ganancia_item || 0);
     return sub > 0 && sub - gan > 0.009;
   };
 
-  // Calcula los valores desglosados de una venta según el filtro activo ('todos' | 'mano_obra' | 'inventario')
+  // Calcula los valores desglosados de una venta según el filtro activo
   const analizarVenta = (venta) => {
     const detalles = venta.venta_detalles || [];
 
@@ -166,7 +172,7 @@ export default function DashboardAdmin() {
   inicioSemana.setDate(ahora.getDate() - 7);
   const inicioMes = new Date(ahora.getFullYear(), ahora.getMonth(), 1);
 
-  // Filtrar ventas por cliente y enriquecer con el análisis de Mano de Obra vs Inventario
+  // Filtrar ventas por cliente y enriquecer con el análisis
   const ventasProcesadas = (clienteFiltro
     ? ventas.filter((v) => v.cliente_id === clienteFiltro)
     : ventas
@@ -177,15 +183,30 @@ export default function DashboardAdmin() {
     }))
     .filter((v) => v._analisis.tieneCoincidencia);
 
-  // Métricas por Día, Semana y Mes
+  // Métricas de ventas por Día, Semana y Mes
   const ventasDia = ventasProcesadas.filter((v) => new Date(v.fecha_venta) >= inicioDia);
   const ventasSemana = ventasProcesadas.filter((v) => new Date(v.fecha_venta) >= inicioSemana);
   const ventasMes = ventasProcesadas.filter((v) => new Date(v.fecha_venta) >= inicioMes);
 
-  const sumarVentas = (lista) => lista.reduce((acc, v) => acc + v._analisis.totalFiltrado, 0);
-  const sumarGanancias = (lista) => lista.reduce((acc, v) => acc + v._analisis.gananciaFiltrada, 0);
+  // Métricas de gastos por Día, Semana y Mes
+  const gastosDia = gastos.filter((g) => new Date(g.fecha_gasto) >= inicioDia);
+  const gastosSemana = gastos.filter((g) => new Date(g.fecha_gasto) >= inicioSemana);
+  const gastosMes = gastos.filter((g) => new Date(g.fecha_gasto) >= inicioMes);
 
-  // Lista activa según pestaña seleccionada
+  const sumarVentas = (lista) => lista.reduce((acc, v) => acc + v._analisis.totalFiltrado, 0);
+  const sumarGananciasBrutas = (lista) => lista.reduce((acc, v) => acc + v._analisis.gananciaFiltrada, 0);
+  const sumarGastos = (lista) => lista.reduce((acc, g) => acc + Number(g.valor || 0), 0);
+
+  const totalGastosDia = sumarGastos(gastosDia);
+  const totalGastosSemana = sumarGastos(gastosSemana);
+  const totalGastosMes = sumarGastos(gastosMes);
+
+  // Ganancia neta descontando gastos operativos
+  const gananciaNetaDia = sumarGananciasBrutas(ventasDia) - totalGastosDia;
+  const gananciaNetaSemana = sumarGananciasBrutas(ventasSemana) - totalGastosSemana;
+  const gananciaNetaMes = sumarGananciasBrutas(ventasMes) - totalGastosMes;
+
+  // Listas activas según pestaña seleccionada
   const ventasMostradas =
     periodo === 'dia'
       ? ventasDia
@@ -195,23 +216,37 @@ export default function DashboardAdmin() {
       ? ventasMes
       : ventasProcesadas;
 
-  // Totales desglosados del periodo activo para reposición y control de taller
+  const gastosMostrados =
+    periodo === 'dia'
+      ? gastosDia
+      : periodo === 'semana'
+      ? gastosSemana
+      : periodo === 'mes'
+      ? gastosMes
+      : gastos;
+
+  const totalGastosPeriodo = sumarGastos(gastosMostrados);
+
+  // Totales desglosados del periodo activo
   const resumenPeriodo = ventasMostradas.reduce(
     (acc, v) => {
       acc.manoObra += v._analisis.totalManoObra;
       acc.inventarioPvp += v._analisis.totalInventarioPvp;
       acc.reposicion += v._analisis.costoReposicion;
-      acc.ganancia += v._analisis.gananciaFiltrada;
+      acc.gananciaBruta += v._analisis.gananciaFiltrada;
       return acc;
     },
-    { manoObra: 0, inventarioPvp: 0, reposicion: 0, ganancia: 0 }
+    { manoObra: 0, inventarioPvp: 0, reposicion: 0, gananciaBruta: 0 }
   );
 
-  // Datos para el Gráfico de Barras de los últimos 7 días
+  const gananciaNetaPeriodo = resumenPeriodo.gananciaBruta - totalGastosPeriodo;
+
+  // Datos para el Gráfico de Barras de los últimos 7 días (descontando gastos diarios)
   const ultimos7Dias = Array.from({ length: 7 }).map((_, i) => {
     const fecha = new Date();
     fecha.setDate(ahora.getDate() - (6 - i));
     const fechaStr = fecha.toLocaleDateString('es-EC', { weekday: 'short', day: 'numeric' });
+
     const ventasDelDia = ventasProcesadas.filter((v) => {
       const fv = new Date(v.fecha_venta);
       return (
@@ -221,10 +256,24 @@ export default function DashboardAdmin() {
       );
     });
 
+    const gastosDelDia = gastos.filter((g) => {
+      const fg = new Date(g.fecha_gasto);
+      return (
+        fg.getDate() === fecha.getDate() &&
+        fg.getMonth() === fecha.getMonth() &&
+        fg.getFullYear() === fecha.getFullYear()
+      );
+    });
+
+    const gananciaNetaDiaGrafico = Math.max(
+      sumarGananciasBrutas(ventasDelDia) - sumarGastos(gastosDelDia),
+      0
+    );
+
     return {
       etiqueta: fechaStr,
       total: sumarVentas(ventasDelDia),
-      ganancia: sumarGanancias(ventasDelDia)
+      ganancia: gananciaNetaDiaGrafico
     };
   });
 
@@ -239,7 +288,7 @@ export default function DashboardAdmin() {
       ? 'Este Mes'
       : 'Historial Completo';
 
-  // 1. Obtener lista dinámica de años disponibles en las ventas (incluyendo el año actual)
+  // 1. Obtener lista dinámica de años disponibles
   const aniosDisponibles = Array.from(
     new Set([
       new Date().getFullYear(),
@@ -247,22 +296,32 @@ export default function DashboardAdmin() {
     ])
   ).sort((a, b) => b - a);
 
-  // 2. REPORTE MENSUAL (Por mes de todos los años o del año elegido)
+  // 2. REPORTE MENSUAL (Por mes de todos los años o del año elegido, descontando gastos)
   const ventasPorAnioReporte =
     anioReporte === 'todos'
       ? ventasProcesadas
       : ventasProcesadas.filter((v) => String(new Date(v.fecha_venta).getFullYear()) === anioReporte);
 
+  const gastosPorAnioReporte =
+    anioReporte === 'todos'
+      ? gastos
+      : gastos.filter((g) => String(new Date(g.fecha_gasto).getFullYear()) === anioReporte);
+
   const reporteMensual = MESES_NOMBRES.map((nombreMes, idxMes) => {
     const delMes = ventasPorAnioReporte.filter((v) => new Date(v.fecha_venta).getMonth() === idxMes);
-    return delMes.reduce(
+    const gastosMesActual = gastosPorAnioReporte.filter(
+      (g) => new Date(g.fecha_gasto).getMonth() === idxMes
+    );
+    const totalGastosMesItem = sumarGastos(gastosMesActual);
+
+    const base = delMes.reduce(
       (acc, v) => {
         acc.cobros += 1;
         acc.total += v._analisis.totalFiltrado;
         acc.manoObra += v._analisis.totalManoObra;
         acc.inventarioPvp += v._analisis.totalInventarioPvp;
         acc.reposicion += v._analisis.costoReposicion;
-        acc.ganancia += v._analisis.gananciaFiltrada;
+        acc.gananciaBruta += v._analisis.gananciaFiltrada;
         return acc;
       },
       {
@@ -273,12 +332,17 @@ export default function DashboardAdmin() {
         manoObra: 0,
         inventarioPvp: 0,
         reposicion: 0,
+        gananciaBruta: 0,
+        gastos: totalGastosMesItem,
         ganancia: 0
       }
     );
+
+    base.ganancia = base.gananciaBruta - totalGastosMesItem;
+    return base;
   });
 
-  // 3. REPORTE SEMANAL DEL MES SELECCIONADO (Semanas 1 a 5 del mes)
+  // 3. REPORTE SEMANAL DEL MES SELECCIONADO (Semanas 1 a 5 del mes, descontando gastos)
   const anioParaSemanas = anioReporte === 'todos' ? new Date().getFullYear() : Number(anioReporte);
   const mesParaSemanas = Number(mesReporte);
   const ultimoDiaMes = new Date(anioParaSemanas, mesParaSemanas + 1, 0).getDate();
@@ -302,14 +366,27 @@ export default function DashboardAdmin() {
       );
     });
 
-    return deLaSemana.reduce(
+    const gastosDeLaSemana = gastos.filter((g) => {
+      const fg = new Date(g.fecha_gasto);
+      const coincideAnio = anioReporte === 'todos' ? true : fg.getFullYear() === anioParaSemanas;
+      return (
+        coincideAnio &&
+        fg.getMonth() === mesParaSemanas &&
+        fg.getDate() >= rango.inicio &&
+        fg.getDate() <= rango.fin
+      );
+    });
+
+    const totalGastosSem = sumarGastos(gastosDeLaSemana);
+
+    const base = deLaSemana.reduce(
       (acc, v) => {
         acc.cobros += 1;
         acc.total += v._analisis.totalFiltrado;
         acc.manoObra += v._analisis.totalManoObra;
         acc.inventarioPvp += v._analisis.totalInventarioPvp;
         acc.reposicion += v._analisis.costoReposicion;
-        acc.ganancia += v._analisis.gananciaFiltrada;
+        acc.gananciaBruta += v._analisis.gananciaFiltrada;
         return acc;
       },
       {
@@ -319,12 +396,17 @@ export default function DashboardAdmin() {
         manoObra: 0,
         inventarioPvp: 0,
         reposicion: 0,
+        gananciaBruta: 0,
+        gastos: totalGastosSem,
         ganancia: 0
       }
     );
+
+    base.ganancia = base.gananciaBruta - totalGastosSem;
+    return base;
   });
 
-  // Función genérica para exportar cualquiera de los dos reportes a Excel (CSV)
+  // Función genérica para exportar reportes a Excel (CSV)
   const exportarReporteCSV = (nombreArchivo, filasDatos, etiquetaColumna) => {
     const encabezados = [
       etiquetaColumna,
@@ -333,6 +415,7 @@ export default function DashboardAdmin() {
       'Inventario PVP ($)',
       'Total Vendido ($)',
       'Reposicion Inv. ($)',
+      'Gastos Operativos ($)',
       'Ganancia Neta ($)'
     ];
 
@@ -343,6 +426,7 @@ export default function DashboardAdmin() {
       r.inventarioPvp.toFixed(2),
       r.total.toFixed(2),
       r.reposicion.toFixed(2),
+      (r.gastos || 0).toFixed(2),
       r.ganancia.toFixed(2)
     ]);
 
@@ -370,7 +454,7 @@ export default function DashboardAdmin() {
                 REPORTE DE VENTAS Y GANANCIAS
               </h1>
               <p className="text-xs text-zinc-400 mt-1">
-                Control financiero por mano de obra, inventario vendido y capital de reposición.
+                Control financiero por mano de obra, inventario vendido, gastos diarios y capital de reposición.
               </p>
             </div>
 
@@ -436,7 +520,7 @@ export default function DashboardAdmin() {
           </div>
         </div>
 
-        {/* TARJETAS ESTADÍSTICAS: DÍA, SEMANA Y MES */}
+        {/* TARJETAS ESTADÍSTICAS: DÍA, SEMANA Y MES (CON GASTOS RESTADOS) */}
         <div className="grid grid-cols-1 md:grid-cols-3 gap-4">
           {/* HOY */}
           <div
@@ -454,10 +538,12 @@ export default function DashboardAdmin() {
               <Calendar className="w-4 h-4 text-red-500" />
             </div>
             <p className="text-3xl font-black text-white">${sumarVentas(ventasDia).toFixed(2)}</p>
-            <div className="mt-2 flex items-center justify-between text-xs">
-              <span className="text-zinc-400">{ventasDia.length} cobro(s)</span>
-              <span className="text-emerald-400 font-bold">
-                Ganancia: +${sumarGanancias(ventasDia).toFixed(2)}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-xs">
+              <span className="text-zinc-400">
+                {ventasDia.length} cobro(s) • Gastos: -${totalGastosDia.toFixed(2)}
+              </span>
+              <span className={`font-bold ${gananciaNetaDia >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                Ganancia: {gananciaNetaDia >= 0 ? `+$${gananciaNetaDia.toFixed(2)}` : `-$${Math.abs(gananciaNetaDia).toFixed(2)}`}
               </span>
             </div>
           </div>
@@ -478,10 +564,12 @@ export default function DashboardAdmin() {
               <TrendingUp className="w-4 h-4 text-red-500" />
             </div>
             <p className="text-3xl font-black text-white">${sumarVentas(ventasSemana).toFixed(2)}</p>
-            <div className="mt-2 flex items-center justify-between text-xs">
-              <span className="text-zinc-400">{ventasSemana.length} cobro(s)</span>
-              <span className="text-emerald-400 font-bold">
-                Ganancia: +${sumarGanancias(ventasSemana).toFixed(2)}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-xs">
+              <span className="text-zinc-400">
+                {ventasSemana.length} cobro(s) • Gastos: -${totalGastosSemana.toFixed(2)}
+              </span>
+              <span className={`font-bold ${gananciaNetaSemana >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                Ganancia: {gananciaNetaSemana >= 0 ? `+$${gananciaNetaSemana.toFixed(2)}` : `-$${Math.abs(gananciaNetaSemana).toFixed(2)}`}
               </span>
             </div>
           </div>
@@ -502,17 +590,19 @@ export default function DashboardAdmin() {
               <DollarSign className="w-4 h-4 text-red-500" />
             </div>
             <p className="text-3xl font-black text-white">${sumarVentas(ventasMes).toFixed(2)}</p>
-            <div className="mt-2 flex items-center justify-between text-xs">
-              <span className="text-zinc-400">{ventasMes.length} cobro(s)</span>
-              <span className="text-emerald-400 font-bold">
-                Ganancia: +${sumarGanancias(ventasMes).toFixed(2)}
+            <div className="mt-2 flex flex-wrap items-center justify-between gap-1 text-xs">
+              <span className="text-zinc-400">
+                {ventasMes.length} cobro(s) • Gastos: -${totalGastosMes.toFixed(2)}
+              </span>
+              <span className={`font-bold ${gananciaNetaMes >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                Ganancia: {gananciaNetaMes >= 0 ? `+$${gananciaNetaMes.toFixed(2)}` : `-$${Math.abs(gananciaNetaMes).toFixed(2)}`}
               </span>
             </div>
           </div>
         </div>
 
-        {/* DESGLOSE DE REPOSICIÓN DE INVENTARIO Y MANO DE OBRA DEL PERIODO */}
-        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* DESGLOSE DE REPOSICIÓN, MANO DE OBRA, GASTOS OPERATIVOS Y GANANCIA NETA REAL */}
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-5 gap-4">
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4">
             <div className="flex items-center justify-between text-xs font-bold uppercase text-zinc-400">
               <span>Mano de Obra ({etiquetaPeriodo})</span>
@@ -532,7 +622,7 @@ export default function DashboardAdmin() {
             <p className="text-2xl font-black text-white mt-1.5">
               ${resumenPeriodo.inventarioPvp.toFixed(2)}
             </p>
-            <p className="text-[11px] text-zinc-400 mt-1">Total facturado en repuestos/productos</p>
+            <p className="text-[11px] text-zinc-400 mt-1">Total facturado en repuestos</p>
           </div>
 
           <div className="bg-zinc-900 border border-red-600/40 rounded-2xl p-4">
@@ -544,23 +634,72 @@ export default function DashboardAdmin() {
               ${resumenPeriodo.reposicion.toFixed(2)}
             </p>
             <p className="text-[11px] text-zinc-400 mt-1">
-              Capital a separar para reponer stock
+              Capital para reponer stock
+            </p>
+          </div>
+
+          <div className="bg-zinc-900 border border-red-600/40 rounded-2xl p-4">
+            <div className="flex items-center justify-between text-xs font-bold uppercase text-red-400">
+              <span>Gastos ({etiquetaPeriodo})</span>
+              <Receipt className="w-4 h-4 text-red-500" />
+            </div>
+            <p className="text-2xl font-black text-red-400 mt-1.5">
+              -${totalGastosPeriodo.toFixed(2)}
+            </p>
+            <p className="text-[11px] text-zinc-400 mt-1">
+              Almuerzos, gasolina y varios ({gastosMostrados.length})
             </p>
           </div>
 
           <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-4">
             <div className="flex items-center justify-between text-xs font-bold uppercase text-zinc-400">
-              <span>Ganancia Neta ({etiquetaPeriodo})</span>
+              <span>Ganancia Neta Real</span>
               <TrendingUp className="w-4 h-4 text-emerald-400" />
             </div>
-            <p className="text-2xl font-black text-emerald-400 mt-1.5">
-              +${resumenPeriodo.ganancia.toFixed(2)}
+            <p className={`text-2xl font-black mt-1.5 ${gananciaNetaPeriodo >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+              {gananciaNetaPeriodo >= 0
+                ? `+$${gananciaNetaPeriodo.toFixed(2)}`
+                : `-$${Math.abs(gananciaNetaPeriodo).toFixed(2)}`}
             </p>
-            <p className="text-[11px] text-zinc-400 mt-1">Utilidad libre descontando reposición</p>
+            <p className="text-[11px] text-zinc-400 mt-1">Descontando reposición y gastos</p>
           </div>
         </div>
 
-        {/* CUADRO ESTADÍSTICO DE BARRAS (INGRESOS VS GANANCIAS - ÚLTIMOS 7 DÍAS) */}
+        {/* DETALLE DE GASTOS DEL PERIODO SELECCIONADO */}
+        {gastosMostrados.length > 0 && (
+          <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-5">
+            <div className="flex items-center justify-between mb-3">
+              <h3 className="text-xs font-black uppercase tracking-wider text-red-500 flex items-center gap-1.5">
+                <Receipt className="w-4 h-4" />
+                Detalle de Gastos Descontados ({etiquetaPeriodo})
+              </h3>
+              <span className="text-xs font-bold text-red-400">
+                Total Gastos: -${totalGastosPeriodo.toFixed(2)}
+              </span>
+            </div>
+            <div className="flex flex-wrap gap-2">
+              {gastosMostrados.map((g) => (
+                <div
+                  key={g.id}
+                  className="bg-zinc-950 border border-zinc-800 px-3 py-1.5 rounded-xl text-xs flex items-center gap-2"
+                >
+                  <span className="text-zinc-400">
+                    {new Date(g.fecha_gasto).toLocaleString('es-EC', {
+                      day: '2-digit',
+                      month: '2-digit',
+                      hour: '2-digit',
+                      minute: '2-digit'
+                    })}
+                  </span>
+                  <span className="font-semibold text-white">{g.detalle}</span>
+                  <span className="font-bold text-red-400">-${Number(g.valor).toFixed(2)}</span>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
+
+        {/* CUADRO ESTADÍSTICO DE BARRAS (INGRESOS VS GANANCIAS NETAS - ÚLTIMOS 7 DÍAS) */}
         <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6">
           <div className="flex flex-wrap items-center justify-between gap-2 mb-6">
             <h2 className="text-base font-black text-white uppercase">
@@ -594,7 +733,7 @@ export default function DashboardAdmin() {
                     />
                     <div
                       style={{ height: `${Math.max(alturaGanancia, 4)}%` }}
-                      title={`Ganancia: $${dia.ganancia.toFixed(2)}`}
+                      title={`Ganancia Neta: $${dia.ganancia.toFixed(2)}`}
                       className="w-1/2 bg-emerald-500 rounded-t-md transition-all duration-500"
                     />
                   </div>
@@ -666,6 +805,7 @@ export default function DashboardAdmin() {
                     <th className="py-2.5 px-2 text-center">Cobros</th>
                     <th className="py-2.5 px-2">Total Venta</th>
                     <th className="py-2.5 px-2">Reposición</th>
+                    <th className="py-2.5 px-2">Gastos</th>
                     <th className="py-2.5 px-2">Ganancia</th>
                   </tr>
                 </thead>
@@ -682,7 +822,10 @@ export default function DashboardAdmin() {
                       <td className="py-2.5 px-2 text-center text-zinc-400">{m.cobros}</td>
                       <td className="py-2.5 px-2 font-bold text-white">${m.total.toFixed(2)}</td>
                       <td className="py-2.5 px-2 text-red-400">${m.reposicion.toFixed(2)}</td>
-                      <td className="py-2.5 px-2 font-bold text-emerald-400">+${m.ganancia.toFixed(2)}</td>
+                      <td className="py-2.5 px-2 text-red-400">-${m.gastos.toFixed(2)}</td>
+                      <td className={`py-2.5 px-2 font-bold ${m.ganancia >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                        {m.ganancia >= 0 ? `+$${m.ganancia.toFixed(2)}` : `-$${Math.abs(m.ganancia).toFixed(2)}`}
+                      </td>
                     </tr>
                   ))}
                 </tbody>
@@ -739,6 +882,7 @@ export default function DashboardAdmin() {
                     <th className="py-2.5 px-2 text-center">Cobros</th>
                     <th className="py-2.5 px-2">Total Venta</th>
                     <th className="py-2.5 px-2">Reposición</th>
+                    <th className="py-2.5 px-2">Gastos</th>
                     <th className="py-2.5 px-2">Ganancia</th>
                   </tr>
                 </thead>
@@ -749,7 +893,10 @@ export default function DashboardAdmin() {
                       <td className="py-3 px-2 text-center text-zinc-400">{sem.cobros}</td>
                       <td className="py-3 px-2 font-bold text-white">${sem.total.toFixed(2)}</td>
                       <td className="py-3 px-2 text-red-400">${sem.reposicion.toFixed(2)}</td>
-                      <td className="py-3 px-2 font-bold text-emerald-400">+${sem.ganancia.toFixed(2)}</td>
+                      <td className="py-3 px-2 text-red-400">-${sem.gastos.toFixed(2)}</td>
+                      <td className={`py-3 px-2 font-bold ${sem.ganancia >= 0 ? 'text-emerald-400' : 'text-red-400'}`}>
+                        {sem.ganancia >= 0 ? `+$${sem.ganancia.toFixed(2)}` : `-$${Math.abs(sem.ganancia).toFixed(2)}`}
+                      </td>
                     </tr>
                   ))}
                 </tbody>

@@ -10,7 +10,8 @@ import {
   Trash2,
   Search,
   Check,
-  X
+  X,
+  Receipt
 } from 'lucide-react';
 
 export default function InventarioAdmin() {
@@ -33,6 +34,11 @@ export default function InventarioAdmin() {
   const [editandoId, setEditandoId] = useState(null);
   const [formEdit, setFormEdit] = useState({});
 
+  // Estados para Gastos Pequeños (Almuerzos, Gasolina, etc.)
+  const [gastos, setGastos] = useState([]);
+  const [formGasto, setFormGasto] = useState({ detalle: '', valor: '' });
+  const [guardandoGasto, setGuardandoGasto] = useState(false);
+
   const cargarInventario = async () => {
     setCargando(true);
     const { data, error } = await supabase
@@ -44,9 +50,49 @@ export default function InventarioAdmin() {
     setCargando(false);
   };
 
+  const cargarGastos = async () => {
+    const { data, error } = await supabase
+      .from('gastos')
+      .select('*')
+      .order('fecha_gasto', { ascending: false })
+      .limit(20);
+
+    if (!error && data) setGastos(data);
+  };
+
   useEffect(() => {
     cargarInventario();
+    cargarGastos();
   }, []);
+
+  // Registrar gasto operativo
+  const handleAgregarGasto = async (e) => {
+    e.preventDefault();
+    if (!formGasto.detalle.trim() || !formGasto.valor) return;
+    setGuardandoGasto(true);
+    try {
+      const { error } = await supabase.from('gastos').insert([
+        {
+          detalle: formGasto.detalle.trim(),
+          valor: parseFloat(formGasto.valor) || 0
+        }
+      ]);
+
+      if (error) throw error;
+      setFormGasto({ detalle: '', valor: '' });
+      cargarGastos();
+    } catch (err) {
+      alert('Error al registrar gasto: ' + err.message);
+    } finally {
+      setGuardandoGasto(false);
+    }
+  };
+
+  const eliminarGasto = async (id, detalle) => {
+    if (!confirm(`¿Eliminar el gasto "${detalle}"?`)) return;
+    const { error } = await supabase.from('gastos').delete().eq('id', id);
+    if (!error) cargarGastos();
+  };
 
   // Crear producto
   const handleAgregar = async (e) => {
@@ -165,6 +211,12 @@ export default function InventarioAdmin() {
   const inversionTotal = productos.reduce((acc, p) => acc + Number(p.total_costo || 0), 0);
   const ventaTotalProyectada = productos.reduce((acc, p) => acc + Number(p.total_venta || 0), 0);
   const gananciaProyectada = ventaTotalProyectada - inversionTotal;
+
+  // Cálculo de gastos de hoy para vista rápida
+  const inicioHoy = new Date();
+  inicioHoy.setHours(0, 0, 0, 0);
+  const gastosHoy = gastos.filter((g) => new Date(g.fecha_gasto) >= inicioHoy);
+  const totalGastosHoy = gastosHoy.reduce((acc, g) => acc + Number(g.valor || 0), 0);
 
   // Filtrado
   const productosFiltrados = productos.filter((p) => {
@@ -314,6 +366,98 @@ export default function InventarioAdmin() {
             </button>
           </div>
         </form>
+      </div>
+
+      {/* RECUADRO PARA REGISTRAR GASTOS PEQUEÑOS (ALMUERZOS, GASOLINA, ETC.) */}
+      <div className="bg-zinc-900 border border-zinc-800 rounded-2xl p-6 mb-6">
+        <div className="flex flex-wrap items-center justify-between gap-3 mb-4">
+          <div>
+            <h2 className="text-lg font-black text-white flex items-center gap-2">
+              <Receipt className="w-5 h-5 text-red-600" />
+              REGISTRAR GASTOS DIARIOS 
+            </h2>
+            <p className="text-xs text-zinc-400 mt-0.5">
+              Estos gastos se descuentan automáticamente de la ganancia en Reportes y Ventas.
+            </p>
+          </div>
+          <div className="bg-red-950/30 border border-red-600/30 px-3.5 py-2 rounded-xl text-xs">
+            <span className="text-zinc-400">Gastos de Hoy: </span>
+            <strong className="text-red-400 text-sm">-${totalGastosHoy.toFixed(2)}</strong>
+          </div>
+        </div>
+
+        <form onSubmit={handleAgregarGasto} className="grid grid-cols-1 sm:grid-cols-4 gap-3 items-end">
+          <div className="sm:col-span-2">
+            <label className="block text-xs font-bold uppercase text-zinc-400 mb-1">
+              Detalle del Gasto *
+            </label>
+            <input
+              type="text"
+              required
+              placeholder="Ej: Almuerzo taller, gasolina moto, envíos..."
+              value={formGasto.detalle}
+              onChange={(e) => setFormGasto({ ...formGasto, detalle: e.target.value })}
+              className="w-full bg-zinc-950 border border-zinc-800 focus:border-red-600 rounded-lg px-3 py-2.5 text-sm text-white outline-none"
+            />
+          </div>
+
+          <div>
+            <label className="block text-xs font-bold uppercase text-zinc-400 mb-1">
+              Valor ($) *
+            </label>
+            <input
+              type="number"
+              step="0.01"
+              min="0.01"
+              required
+              placeholder="5.00"
+              value={formGasto.valor}
+              onChange={(e) => setFormGasto({ ...formGasto, valor: e.target.value })}
+              className="w-full bg-zinc-950 border border-zinc-800 focus:border-red-600 rounded-lg px-3 py-2.5 text-sm text-white outline-none"
+            />
+          </div>
+
+          <div>
+            <button
+              type="submit"
+              disabled={guardandoGasto}
+              className="w-full bg-red-600 hover:bg-red-700 text-white font-bold px-4 py-2.5 rounded-xl flex items-center justify-center gap-2 transition cursor-pointer"
+            >
+              <Plus className="w-4 h-4" />
+              {guardandoGasto ? 'Guardando...' : 'Registrar Gasto'}
+            </button>
+          </div>
+        </form>
+
+        {gastos.length > 0 && (
+          <div className="mt-4 pt-4 border-t border-zinc-800">
+            <p className="text-[11px] font-bold uppercase text-zinc-400 mb-2">
+              Últimos Gastos Registrados
+            </p>
+            <div className="flex flex-wrap gap-2">
+              {gastos.slice(0, 8).map((g) => (
+                <div
+                  key={g.id}
+                  className="inline-flex items-center gap-2 bg-zinc-950 border border-zinc-800 px-3 py-1.5 rounded-xl text-xs"
+                >
+                  <span className="text-zinc-400">
+                    {new Date(g.fecha_gasto).toLocaleDateString('es-EC', { day: '2-digit', month: '2-digit' })}:
+                  </span>
+                  <span className="font-semibold text-white">{g.detalle}</span>
+                  <span className="font-bold text-red-400">-${Number(g.valor).toFixed(2)}</span>
+                  <button
+                    type="button"
+                    onClick={() => eliminarGasto(g.id, g.detalle)}
+                    title="Eliminar gasto"
+                    className="text-zinc-400 hover:text-red-500 ml-1 cursor-pointer"
+                  >
+                    <Trash2 className="w-3.5 h-3.5" />
+                  </button>
+                </div>
+              ))}
+            </div>
+          </div>
+        )}
       </div>
 
       {/* TABLA DE INVENTARIO COMPLETO */}

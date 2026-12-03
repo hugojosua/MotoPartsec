@@ -286,7 +286,7 @@ export default function ClientesAdmin() {
                 <div>
                   <label className="block text-xs font-bold uppercase text-zinc-400 mb-1">Contraseña</label>
                   <input
-                    type="text"
+                    type="password"
                     required
                     value={form.password}
                     onChange={(e) => setForm({ ...form, password: e.target.value })}
